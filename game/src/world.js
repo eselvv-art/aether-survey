@@ -22,11 +22,56 @@ export function newWorld() {
     depots: DEPOTS.filter((d) => d.r > 0).map((d) => ({ ...d, taken: false })),
     message: "",
     messageUntil: 0,
+    particles: [], // {x,y,vx,vy,life,maxLife,color,size} burst effects
+    shake: 0, // screen-shake timer, seconds remaining
+    breakdown: null, // {sites, resources, timeBonus, hullBonus} set on win
+    lowFuelWarned: false,
   };
 }
 
 export function surveyedCount(world) {
   return SITES.filter((s) => world.surveyed[s.id]).length;
+}
+
+// Nearest site the player still has to survey — the game's compass target.
+export function nearestSite(world) {
+  let best = null;
+  let bestD = Infinity;
+  for (const s of SITES) {
+    if (world.surveyed[s.id]) continue;
+    const d = Math.hypot(world.ship.x - s.x, world.ship.y - s.y);
+    if (d < bestD) { bestD = d; best = s; }
+  }
+  return best ? { site: best, dist: bestD } : null;
+}
+
+// What the compass and HUD should point at: the nearest unsurveyed site —
+// unless fuel is low, when the nearest refuel (home or an untaken depot)
+// matters more than the next planet.
+export function guideTarget(world) {
+  const next = nearestSite(world);
+  if (world.fuel >= 25 || !next) return next ? { name: next.site.name, x: next.site.x, y: next.site.y, dist: next.dist, kind: "site" } : null;
+  let best = { name: HOME.name, x: HOME.x, y: HOME.y, dist: Math.hypot(world.ship.x - HOME.x, world.ship.y - HOME.y), kind: "refuel" };
+  for (const d of world.depots) {
+    if (d.taken) continue;
+    const dist = Math.hypot(world.ship.x - d.x, world.ship.y - d.y);
+    if (dist < best.dist) best = { name: "Fuel depot", x: d.x, y: d.y, dist, kind: "refuel" };
+  }
+  return best;
+}
+
+export function spawnParticles(world, x, y, color, count, speed = 160) {
+  for (let i = 0; i < count; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const v = speed * (0.3 + Math.random() * 0.7);
+    world.particles.push({
+      x, y,
+      vx: Math.cos(a) * v, vy: Math.sin(a) * v,
+      life: 0.5 + Math.random() * 0.6, maxLife: 1.1,
+      color, size: 2 + Math.random() * 3,
+    });
+  }
+  if (world.particles.length > 220) world.particles.splice(0, world.particles.length - 220);
 }
 
 export function totalResources(world) {
@@ -55,6 +100,25 @@ export function stepWorld(world, input, dt) {
     return;
   }
 
+  // Particles and screen shake decay every step, win or lose.
+  if (world.shake > 0) world.shake = Math.max(0, world.shake - dt);
+  for (const p of world.particles) {
+    p.life -= dt;
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    p.vx *= 1 - 1.5 * dt;
+    p.vy *= 1 - 1.5 * dt;
+  }
+  world.particles = world.particles.filter((p) => p.life > 0);
+
+  // Low-fuel warning, once per run, while there is still time to act.
+  if (world.fuel < 25 && !world.lowFuelWarned) {
+    world.lowFuelWarned = true;
+    addLog(world, "Fuel low! Find a green depot or return home.");
+    flashMessage(world, "LOW FUEL");
+  }
+  if (world.fuel > 40) world.lowFuelWarned = false;
+
   const ship = world.ship;
   // Thrust: forward along the nose, with a little sideways drift control.
   if (input.up && world.fuel > 0) {
@@ -64,6 +128,9 @@ export function stepWorld(world, input, dt) {
     ship.thrusting = true;
   } else {
     ship.thrusting = false;
+    // Solar trickle: coasting slowly regains a little fuel, so an empty
+    // tank is never a dead end — the ship can always limp to a depot.
+    world.fuel = Math.min(WORLD.fuelMax, world.fuel + 0.6 * dt);
   }
   if (input.left) ship.angle -= 2.6 * dt;
   if (input.right) ship.angle += 2.6 * dt;
@@ -97,6 +164,8 @@ export function stepWorld(world, input, dt) {
     if (d < a.r + 14 && world.elapsed > (world.lastHitAt ?? -10) + 1) {
       world.lastHitAt = world.elapsed;
       world.hull -= 12;
+      world.shake = 0.45;
+      spawnParticles(world, ship.x, ship.y, "#ef476f", 14, 200);
       ship.vx += ((ship.x - a.x) / (d || 1)) * 120;
       ship.vy += ((ship.y - a.y) / (d || 1)) * 120;
       addLog(world, `Hull hit by an asteroid! Hull ${Math.max(0, Math.round(world.hull))}%.`);
@@ -134,6 +203,8 @@ export function stepWorld(world, input, dt) {
       world.surveyed[near.id] = true;
       world.resources[near.resource] += near.amount;
       world.score += SCORE.perSite + near.amount * SCORE.perResource;
+      spawnParticles(world, near.x, near.y, "#06d6a0", 26, 180);
+      spawnParticles(world, near.x, near.y, "#ffd166", 10, 120);
       addLog(world, `${near.name} surveyed: +${near.amount} ${near.resource}.`);
       flashMessage(world, `${near.name.toUpperCase()} SURVEYED`);
       world.scanning = null;
@@ -151,6 +222,13 @@ export function stepWorld(world, input, dt) {
     const timeBonus = Math.round(world.timeLeft * SCORE.timeBonusPerSecond);
     const hullBonus = Math.round(world.hull * SCORE.hullBonusPerPoint);
     world.score += timeBonus + hullBonus;
+    world.breakdown = {
+      sites: SITES.length * SCORE.perSite,
+      resources: totalResources(world) * SCORE.perResource,
+      timeBonus, hullBonus,
+    };
+    spawnParticles(world, ship.x, ship.y, "#ffd166", 40, 260);
+    spawnParticles(world, ship.x, ship.y, "#06d6a0", 24, 200);
     addLog(world, `Mission complete! Time bonus +${timeBonus}, hull bonus +${hullBonus}.`);
   }
 }

@@ -4,7 +4,7 @@
 // resource figures and the discovery log.
 
 import { WORLD, HOME, SITES } from "./config.js";
-import { surveyedCount, totalResources } from "./world.js";
+import { surveyedCount, totalResources, nearestSite, guideTarget } from "./world.js";
 
 export function drawGame(ctx, world, stars, view, time) {
   const W = 1280, H = 720;
@@ -13,8 +13,12 @@ export function drawGame(ctx, world, stars, view, time) {
   ctx.fillRect(0, 0, W, H);
 
   // Camera: keep the ship near the centre, clamped to the world edges.
-  const camX = Math.max(0, Math.min(WORLD.width - W / view.zoom, world.ship.x - W / (2 * view.zoom)));
-  const camY = Math.max(0, Math.min(WORLD.height - H / view.zoom, world.ship.y - H / (2 * view.zoom)));
+  // Screen shake (after an asteroid hit) offsets it briefly.
+  const shakeMag = world.shake > 0 ? world.shake * 18 : 0;
+  const shX = shakeMag ? (Math.random() - 0.5) * shakeMag : 0;
+  const shY = shakeMag ? (Math.random() - 0.5) * shakeMag : 0;
+  const camX = Math.max(0, Math.min(WORLD.width - W / view.zoom, world.ship.x - W / (2 * view.zoom))) + shX;
+  const camY = Math.max(0, Math.min(WORLD.height - H / view.zoom, world.ship.y - H / (2 * view.zoom))) + shY;
   ctx.save();
   ctx.scale(view.zoom, view.zoom);
   ctx.translate(-camX, -camY);
@@ -53,11 +57,22 @@ export function drawGame(ctx, world, stars, view, time) {
   drawRing(ctx, HOME.x, HOME.y, HOME.radius + 26, "rgba(255, 209, 102, 0.5)", "REFUEL");
 
   // Survey sites: planets, the derelict ark, the anomaly.
+  const next = nearestSite(world);
   for (const site of SITES) {
     const done = world.surveyed[site.id];
     drawSite(ctx, site, done, time);
     if (!done) {
       drawRing(ctx, site.x, site.y, site.radius + 150, "rgba(144, 224, 239, 0.35)", "SCAN RANGE");
+    }
+    if (next && next.site.id === site.id && !world.scanning) {
+      // Pulsing gold beacon on the nearest unsurveyed site: follow it.
+      const pulse = 0.5 + 0.5 * Math.sin(time * 4);
+      ctx.strokeStyle = `rgba(255, 209, 102, ${0.35 + 0.45 * pulse})`;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(site.x, site.y, site.radius + 28 + pulse * 8, 0, Math.PI * 2);
+      ctx.stroke();
+      label(ctx, site.x, site.y - site.radius - 34, "NEXT ▸", "#ffd166");
     }
     if (world.scanning && world.scanning.siteId === site.id) {
       drawScanProgress(ctx, site, world.scanning.progress);
@@ -101,10 +116,24 @@ export function drawGame(ctx, world, stars, view, time) {
   // The survey ship: a small white dart with a glowing engine flame.
   drawShip(ctx, world.ship, time);
 
+  // Particle bursts (survey discoveries, asteroid hits, the win).
+  for (const p of world.particles) {
+    ctx.globalAlpha = Math.max(0, p.life / p.maxLife);
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+
   ctx.restore();
 
   // ---- HUD (screen space) ----
-  drawHud(ctx, world, time);
+  drawHud(ctx, world, time, view.guides !== false);
+  if (view.guides !== false) {
+    drawCompass(ctx, world, camX, camY, view.zoom);
+    drawMinimap(ctx, world);
+  }
 }
 
 function label(ctx, x, y, text, color) {
@@ -248,7 +277,73 @@ function drawShip(ctx, ship, time) {
   ctx.restore();
 }
 
-function drawHud(ctx, world, time) {
+function drawCompass(ctx, world, camX, camY, zoom) {
+  // Gold arrow at the screen edge pointing at the current guide target
+  // (next site — or the nearest refuel when fuel is low), so the player
+  // always knows where to fly next, even off-screen.
+  const target = guideTarget(world);
+  if (!target || world.status !== "playing") return;
+  const sx = (target.x - camX) * zoom;
+  const sy = (target.y - camY) * zoom;
+  if (sx > 60 && sx < 1220 && sy > 90 && sy < 660) return; // already visible
+  const cx = 640, cy = 360;
+  const ang = Math.atan2(sy - cy, sx - cx);
+  const ex = cx + Math.cos(ang) * 300;
+  const ey = cy + Math.sin(ang) * 220;
+  ctx.save();
+  ctx.translate(ex, ey);
+  ctx.rotate(ang);
+  ctx.fillStyle = target.kind === "refuel" ? "#06d6a0" : "#ffd166";
+  ctx.beginPath();
+  ctx.moveTo(18, 0);
+  ctx.lineTo(-10, 10);
+  ctx.lineTo(-10, -10);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+  ctx.font = "bold 13px monospace";
+  ctx.textAlign = "center";
+  ctx.fillStyle = target.kind === "refuel" ? "#06d6a0" : "#ffd166";
+  ctx.fillText(`${target.name.toUpperCase()} ${Math.round(target.dist)}m`, ex, ey + 28);
+}
+
+function drawMinimap(ctx, world) {
+  // Compact chart of the whole Reach, top-right under the top bar.
+  const mx = 1092, my = 76, mw = 170, mh = 106;
+  const sx = mw / 3200, sy = mh / 2000;
+  ctx.fillStyle = "rgba(5, 8, 20, 0.72)";
+  ctx.fillRect(mx, my, mw, mh);
+  ctx.strokeStyle = "rgba(207, 228, 255, 0.35)";
+  ctx.strokeRect(mx, my, mw, mh);
+  ctx.fillStyle = "#ffd166";
+  ctx.font = "bold 10px monospace";
+  ctx.textAlign = "left";
+  ctx.fillText("CHART", mx + 6, my + 13);
+  // Sun + home.
+  ctx.fillStyle = "#ffd166";
+  ctx.beginPath();
+  ctx.arc(mx + 1600 * sx, my + 1000 * sy, 4, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = "#ffd166";
+  ctx.strokeRect(mx + 1600 * sx - 5, my + 1000 * sy - 5, 10, 10);
+  for (const site of SITES) {
+    ctx.fillStyle = world.surveyed[site.id] ? "#06d6a0" : site.color;
+    ctx.beginPath();
+    ctx.arc(mx + site.x * sx, my + site.y * sy, world.surveyed[site.id] ? 3 : 4, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // Ship.
+  ctx.fillStyle = "#ffffff";
+  ctx.beginPath();
+  ctx.arc(mx + world.ship.x * sx, my + world.ship.y * sy, 3, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = "#ffffff";
+  ctx.beginPath();
+  ctx.arc(mx + world.ship.x * sx, my + world.ship.y * sy, 5, 0, Math.PI * 2);
+  ctx.stroke();
+}
+
+function drawHud(ctx, world, time, guides = true) {
   const W = 1280;
   // Top bar: title, resources, score.
   ctx.fillStyle = "rgba(5, 8, 20, 0.72)";
@@ -272,8 +367,24 @@ function drawHud(ctx, world, time) {
   const parts = Object.entries(world.resources).filter(([, v]) => v > 0).map(([k, v]) => `${k} ${v}`);
   ctx.fillText(parts.length ? parts.join("  ·  ") : "No resources yet — fly to a planet and scan it", W - 18, 48);
 
-  // Bottom-left: fuel + hull + time bars.
-  drawBar(ctx, 18, 640, 220, 14, world.fuel / 100, "#06d6a0", `FUEL ${Math.round(world.fuel)}%`);
+  // Objective line: the next site (or nearest refuel when fuel is low)
+  // and how far away it is.
+  const next = guideTarget(world);
+  if (guides && world.status === "playing") {
+    ctx.textAlign = "left";
+    ctx.font = "bold 15px monospace";
+    ctx.fillStyle = next && next.kind === "refuel" ? "#06d6a0" : "#ffd166";
+    if (next) {
+      const verb = next.kind === "refuel" ? "refuel at" : "hold E (or click) in its ring to scan";
+      ctx.fillText(`NEXT ▸ ${next.name} — ${Math.round(next.dist)}m   ·   ${verb}`, 18, 84);
+    } else {
+      ctx.fillText("ALL SITES SURVEYED ▸ dock at Hearth Station to finish!", 18, 84);
+    }
+  }
+
+  // Bottom-left: fuel + hull + time bars. Fuel flashes when low.
+  const fuelFlash = world.fuel < 25 && Math.sin(time * 6) > 0;
+  drawBar(ctx, 18, 640, 220, 14, world.fuel / 100, fuelFlash ? "#ef476f" : "#06d6a0", `FUEL ${Math.round(world.fuel)}%${world.fuel < 25 ? " — LOW!" : ""}`);
   drawBar(ctx, 18, 662, 220, 14, world.hull / 100, "#ef476f", `HULL ${Math.round(world.hull)}%`);
   drawBar(ctx, 18, 684, 220, 14, world.timeLeft / 480, "#90e0ef", `TIME ${Math.floor(world.timeLeft / 60)}:${String(Math.floor(world.timeLeft % 60)).padStart(2, "0")}`);
 
@@ -298,6 +409,20 @@ function drawHud(ctx, world, time) {
   ctx.textAlign = "left";
   ctx.fillText("WASD / arrows: thrust & turn   ·   E or click: scan   ·   SPACE: brake   ·   R: restart", 260, 712);
 
+  // "Hold E" prompt while inside a scan ring and not yet scanning.
+  if (world.status === "playing" && !world.scanning) {
+    const near = SITES.find((s) => !world.surveyed[s.id] && Math.hypot(world.ship.x - s.x, world.ship.y - s.y) < s.radius + 150);
+    if (near) {
+      ctx.font = "bold 20px monospace";
+      ctx.textAlign = "center";
+      ctx.fillStyle = "#06d6a0";
+      ctx.strokeStyle = "rgba(0,0,0,0.7)";
+      ctx.lineWidth = 4;
+      ctx.strokeText(`HOLD E TO SCAN ${near.name.toUpperCase()}`, W / 2, 620);
+      ctx.fillText(`HOLD E TO SCAN ${near.name.toUpperCase()}`, W / 2, 620);
+    }
+  }
+
   // Flash message, centre screen.
   if (world.message && time < world.messageUntil) {
     ctx.font = "bold 30px monospace";
@@ -317,11 +442,16 @@ function drawHud(ctx, world, time) {
     if (world.status === "won") {
       ctx.fillStyle = "#06d6a0";
       ctx.font = "bold 52px monospace";
-      ctx.fillText("MISSION COMPLETE", W / 2, 300);
+      ctx.fillText("MISSION COMPLETE", W / 2, 280);
       ctx.fillStyle = "#ffffff";
       ctx.font = "22px monospace";
-      ctx.fillText(`All six sites surveyed. Final score: ${world.score}`, W / 2, 350);
-      ctx.fillText(`Resources gathered: ${totalResources(world)}   ·   Time left: ${Math.round(world.timeLeft)}s`, W / 2, 385);
+      ctx.fillText(`All six sites surveyed. Final score: ${world.score}`, W / 2, 330);
+      ctx.fillText(`Resources gathered: ${totalResources(world)}   ·   Time left: ${Math.round(world.timeLeft)}s`, W / 2, 365);
+      if (world.breakdown) {
+        ctx.fillStyle = "#cfe4ff";
+        ctx.font = "18px monospace";
+        ctx.fillText(`Sites ${world.breakdown.sites}  +  Resources ${world.breakdown.resources}  +  Time bonus ${world.breakdown.timeBonus}  +  Hull bonus ${world.breakdown.hullBonus}`, W / 2, 400);
+      }
     } else if (world.status === "lost") {
       ctx.fillStyle = "#ef476f";
       ctx.font = "bold 52px monospace";
@@ -374,6 +504,8 @@ export function drawTitle(ctx, time) {
   ctx.font = "17px monospace";
   ctx.fillText("WASD / arrows — fly      E or click — scan      SPACE — brake", W / 2, 380);
   ctx.fillText("Fuel runs out. Asteroids hurt. The clock runs for 8 minutes.", W / 2, 412);
+  ctx.fillStyle = "#ffd166";
+  ctx.fillText("Follow the gold arrow and the chart (top-right) to your next site.", W / 2, 444);
   const pulse = 0.6 + 0.4 * Math.sin(time * 3);
   ctx.globalAlpha = pulse;
   ctx.fillStyle = "#06d6a0";

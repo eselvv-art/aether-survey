@@ -34,6 +34,9 @@ function restart() {
   world = newWorld();
   scanTarget = null;
   started = true;
+  prevStatus = "playing";
+  prevSurveyed = 0;
+  prevDepotsTaken = 0;
   audio.unlock();
 }
 
@@ -72,6 +75,7 @@ function handleClick() {
 let last = performance.now();
 let prevStatus = "playing";
 let prevSurveyed = 0;
+let prevDepotsTaken = 0;
 
 function frame(now) {
   const dt = Math.min(0.05, (now - last) / 1000);
@@ -99,12 +103,17 @@ function frame(now) {
       prevSurveyed = surveyedCount(world);
       audio.discovered();
     }
+    const depotsTaken = world.depots.filter((d) => d.taken).length;
+    if (depotsTaken > prevDepotsTaken) {
+      prevDepotsTaken = depotsTaken;
+      audio.refuel();
+    }
     if (world.status === "won" && prevStatus === "playing") audio.win();
     if (world.status === "lost" && prevStatus === "playing") audio.hit();
     prevStatus = world.status;
   }
 
-  drawGame(ctx, world, stars, { zoom: 0.55 }, time);
+  drawGame(ctx, world, stars, { zoom: 0.55, guides: started && shot !== "start" }, time);
   if (!started || shot === "start") drawTitle(ctx, time);
   requestAnimationFrame(frame);
 }

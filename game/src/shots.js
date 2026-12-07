@@ -66,6 +66,7 @@ export function applyShot(world, shot) {
     world.hull = 76;
     world.timeLeft = 143;
     world.elapsed = 337;
+    world.breakdown = { sites: 600, resources: 450, timeBonus: 286, hullBonus: 76 };
     world.ship.x = 1600;
     world.ship.y = 1000;
     world.status = "won";

@@ -12,11 +12,11 @@ export const WORLD = {
   maxSpeed: 340,
   drag: 0.12,
   fuelMax: 100,
-  fuelPerSecond: 2.2,
+  fuelPerSecond: 2.0,
   hullMax: 100,
-  // A scan takes 3 seconds inside a planet's scan ring; leaving breaks it.
+  // A scan takes 2.5 seconds inside a planet's scan ring; leaving breaks it.
   scanRange: 150,
-  scanTime: 3,
+  scanTime: 2.5,
   // Mission clock: 8 minutes. Running out of time ends the run (score kept).
   timeLimit: 480,
 };
